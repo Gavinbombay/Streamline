@@ -600,7 +600,7 @@ impl StreamlineStore {
                 if res.shelf_slug == "standards" {
                     let full_slug = format!("{}/{}", res.shelf_slug, res.slug);
                     if !required_onboarding_slugs.contains(&full_slug) {
-                        required_onboarding_slugs.push(full_slug);
+                        budget.push(&mut required_onboarding_slugs, full_slug)?;
                     }
                 }
                 let include = match scope_pid {
