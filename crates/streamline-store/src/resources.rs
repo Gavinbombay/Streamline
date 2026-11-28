@@ -556,13 +556,27 @@ impl StreamlineStore {
     /// Returns the active-only governance view for bootstrap.
     /// Dormant, Legacy, and Retired items never appear in `active_resources`.
     pub fn bootstrap_view(&self, grant_id: &str) -> Result<BootstrapView, StoreError> {
+        self.bootstrap_view_scoped(grant_id, false, None)
+    }
+
+    /// Returns the active-only governance view for bootstrap, optionally slimmed
+    /// and scoped to a single Trio+ project so small-context (8K) workers avoid
+    /// loading all global resources and lessons on check-in.
+    pub fn bootstrap_view_scoped(
+        &self,
+        grant_id: &str,
+        slim: bool,
+        project_id: Option<&str>,
+    ) -> Result<BootstrapView, StoreError> {
         let conn = self.lock_conn()?;
         let grant = load_active_grant_tx(&conn, grant_id)?;
         let rules_sha256 = current_rules_sha256_tx(&conn)?;
         let rules_acked = grant.acked_rules_sha256.as_deref() == Some(rules_sha256.as_str());
 
+        let scope_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
         let mut budget = Budget::new("bootstrap", MAX_RESULT_BYTES);
         let mut active_resources = Vec::new();
+        let mut required_onboarding_slugs: Vec<String> = vec!["standards/rules".to_string()];
         {
             let mut stmt = conn.prepare(
                 "SELECT r.id, r.shelf_slug, r.slug, r.project_id, r.trio_role, r.lifecycle_tier,
@@ -580,24 +594,27 @@ impl StreamlineStore {
             })?;
             for item in rows {
                 let (res, req_tag) = item?;
-                if can_read_resource_row(&grant, &req_tag, &res) {
+                if !can_read_resource_row(&grant, &req_tag, &res) {
+                    continue;
+                }
+                if res.shelf_slug == "standards" {
+                    let full_slug = format!("{}/{}", res.shelf_slug, res.slug);
+                    if !required_onboarding_slugs.contains(&full_slug) {
+                        required_onboarding_slugs.push(full_slug);
+                    }
+                }
+                let include = match scope_pid {
+                    Some(pid) => res.project_id.as_deref() == Some(pid),
+                    None => !slim,
+                };
+                if include {
                     budget.push(&mut active_resources, res)?;
                 }
             }
         }
 
-        let mut required_onboarding_slugs: Vec<String> = vec!["standards/rules".to_string()];
-        for res in &active_resources {
-            if res.shelf_slug == "standards" {
-                let full_slug = format!("{}/{}", res.shelf_slug, res.slug);
-                if !required_onboarding_slugs.contains(&full_slug) {
-                    required_onboarding_slugs.push(full_slug);
-                }
-            }
-        }
-
         let mut active_projects = Vec::new();
-        {
+        if !slim || scope_pid.is_some() {
             let mut stmt = conn.prepare(
                 "SELECT project_id, create_id, title, work_kind, difficulty, risk, profile,
                         expected_roles_json, plan_locked_rev, state, how_it_works_resource_id,
@@ -610,13 +627,22 @@ impl StreamlineStore {
             let rows = stmt.query_map([], map_trio_project_row)?;
             for item in rows {
                 let proj = item?;
+                if let Some(pid) = scope_pid {
+                    if proj.project_id != pid {
+                        continue;
+                    }
+                }
                 if grant_has_tag_access(&grant, "projects", "projects", Some(&proj.project_id)) {
                     budget.push(&mut active_projects, proj)?;
                 }
             }
         }
 
-        let forward_lessons = load_lessons_tx(&conn, None, None, 25)?;
+        let forward_lessons = if slim {
+            Vec::new()
+        } else {
+            load_lessons_tx(&conn, scope_pid, None, 25)?
+        };
 
         Ok(BootstrapView {
             rules_sha256,

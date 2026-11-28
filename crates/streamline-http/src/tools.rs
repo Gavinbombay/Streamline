@@ -125,8 +125,14 @@ pub fn tools_list() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "bootstrap",
-            description: "Return active governance rules digest, onboarding slugs, active resources, active projects, and forward lessons.",
-            input_schema: json!({ "type": "object", "properties": {} }),
+            description: "Return active governance rules digest, onboarding slugs, active resources, active projects, and forward lessons. Pass slim=true and/or project_id to keep worker check-in compact for small-context models.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "slim": { "type": "boolean", "description": "When true, omit global resources and forward lessons so check-in fits small (8K) context windows." },
+                    "project_id": { "type": "string", "description": "Optional Trio+ project_id to scope active_projects and active_resources." }
+                }
+            }),
         },
         McpToolDescriptor {
             name: "ack_rules",
@@ -738,7 +744,16 @@ pub fn dispatch_tool(
         }
         "bootstrap" => {
             let active_grant = require_grant(grant)?;
-            let view = state.store.bootstrap_view(&active_grant.grant_id)?;
+            let args: BootstrapArgs = if raw_args.is_null() {
+                BootstrapArgs::default()
+            } else {
+                parse_args(raw_args)?
+            };
+            let view = state.store.bootstrap_view_scoped(
+                &active_grant.grant_id,
+                args.slim,
+                args.project_id.as_deref(),
+            )?;
             Ok(serde_json::to_value(view)?)
         }
         "ack_rules" => {
@@ -1858,6 +1873,14 @@ fn handle_export_trajectory(
         "project_id": args.project_id,
         "trajectory_file": trajectory_file,
     }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BootstrapArgs {
+    #[serde(default)]
+    slim: bool,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 #[derive(Deserialize)]
