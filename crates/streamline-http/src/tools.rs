@@ -45,7 +45,7 @@ pub struct ReadyStatus {
     pub current_rules_sha256: String,
 }
 
-pub const KNOWN_TOOLS: [&str; 45] = [
+pub const KNOWN_TOOLS: [&str; 46] = [
     "ready",
     "ecosystem_brief",
     "bootstrap",
@@ -72,6 +72,7 @@ pub const KNOWN_TOOLS: [&str; 45] = [
     "lock_project_plan",
     "upsert_own_decision",
     "record_divergence",
+    "list_requirements",
     "upsert_requirement_row",
     "update_requirement_stage",
     "check_sync",
@@ -110,7 +111,7 @@ pub fn compute_ready_status(state: &AppState) -> Result<ReadyStatus, ApiError> {
     })
 }
 
-/// Returns MCP `tools/list` metadata and JSON Schemas for all 45 tools.
+/// Returns MCP `tools/list` metadata and JSON Schemas for all 46 tools.
 pub fn tools_list() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
@@ -172,13 +173,14 @@ pub fn tools_list() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "read_resource",
-            description: "Read a single resource by resource_id or (shelf_slug, slug) including body and Source Passport.",
+            description: "Read a single resource by resource_id, (shelf_slug, slug), or combined shelf/slug in slug or uri including body and Source Passport.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "resource_id": { "type": "string" },
                     "shelf_slug": { "type": "string" },
-                    "slug": { "type": "string" }
+                    "slug": { "type": "string", "description": "Resource slug, or combined shelf_slug/slug when shelf_slug is omitted." },
+                    "uri": { "type": "string", "description": "Optional combined shelf_slug/slug shorthand (or streamline://shelf_slug/slug)." }
                 }
             }),
         },
@@ -428,6 +430,17 @@ pub fn tools_list() -> Vec<McpToolDescriptor> {
                     "status": { "type": "string", "enum": ["open", "accepted", "fixed"] }
                 },
                 "required": ["project_id", "designed", "observed", "resolution"]
+            }),
+        },
+        McpToolDescriptor {
+            name: "list_requirements",
+            description: "List all requirement rows (req_id, source_id, statement, stage, evidence_ref, updated_at) for a Trio+ project.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" }
+                },
+                "required": ["project_id"]
             }),
         },
         McpToolDescriptor {
@@ -804,23 +817,13 @@ pub fn dispatch_tool(
         "read_resource" => {
             let active_grant = require_grant(grant)?;
             let args: ReadResourceArgs = parse_args(raw_args)?;
-            let res = if let Some(ref resource_id) = args.resource_id {
-                check_safe_segment("resource_id", resource_id)?;
-                state
+            let res = match resolve_resource_lookup(&args)? {
+                ResourceLookup::ById(resource_id) => state
                     .store
-                    .read_resource_by_id(&active_grant.grant_id, resource_id)?
-            } else if let (Some(ref shelf_slug), Some(ref slug)) = (&args.shelf_slug, &args.slug) {
-                check_safe_segment("shelf_slug", shelf_slug)?;
-                check_safe_segment("slug", slug)?;
-                state
+                    .read_resource_by_id(&active_grant.grant_id, resource_id)?,
+                ResourceLookup::ByShelfSlug(shelf_slug, slug) => state
                     .store
-                    .read_resource(&active_grant.grant_id, shelf_slug, slug)?
-            } else {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "UNPROCESSABLE",
-                    "provide either resource_id or both shelf_slug and slug",
-                ));
+                    .read_resource(&active_grant.grant_id, shelf_slug, slug)?,
             };
             Ok(serde_json::to_value(res)?)
         }
@@ -856,24 +859,16 @@ pub fn dispatch_tool(
         "get_source_passport" => {
             let active_grant = require_grant(grant)?;
             let args: ReadResourceArgs = parse_args(raw_args)?;
-            let passport = if let Some(ref resource_id) = args.resource_id {
-                check_safe_segment("resource_id", resource_id)?;
-                state
+            let passport = match resolve_resource_lookup(&args)? {
+                ResourceLookup::ById(resource_id) => state
                     .store
-                    .get_source_passport(&active_grant.grant_id, resource_id)?
-            } else if let (Some(ref shelf_slug), Some(ref slug)) = (&args.shelf_slug, &args.slug) {
-                check_safe_segment("shelf_slug", shelf_slug)?;
-                check_safe_segment("slug", slug)?;
-                state
-                    .store
-                    .read_resource(&active_grant.grant_id, shelf_slug, slug)?
-                    .passport
-            } else {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "UNPROCESSABLE",
-                    "provide either resource_id or both shelf_slug and slug",
-                ));
+                    .get_source_passport(&active_grant.grant_id, resource_id)?,
+                ResourceLookup::ByShelfSlug(shelf_slug, slug) => {
+                    state
+                        .store
+                        .read_resource(&active_grant.grant_id, shelf_slug, slug)?
+                        .passport
+                }
             };
             Ok(serde_json::to_value(passport)?)
         }
@@ -1129,6 +1124,15 @@ pub fn dispatch_tool(
                 },
             )?;
             Ok(serde_json::to_value(div)?)
+        }
+        "list_requirements" => {
+            let active_grant = require_grant(grant)?;
+            let args: ProjectIdArgs = parse_args(raw_args)?;
+            check_safe_segment("project_id", &args.project_id)?;
+            let rows = state
+                .store
+                .list_requirements(&active_grant.grant_id, &args.project_id)?;
+            Ok(serde_json::to_value(rows)?)
         }
         "upsert_requirement_row" => {
             let active_grant = require_grant(grant)?;
@@ -1894,6 +1898,46 @@ struct ReadResourceArgs {
     resource_id: Option<String>,
     shelf_slug: Option<String>,
     slug: Option<String>,
+    uri: Option<String>,
+}
+
+enum ResourceLookup<'a> {
+    ById(&'a str),
+    ByShelfSlug(&'a str, &'a str),
+}
+
+fn resolve_resource_lookup(args: &ReadResourceArgs) -> Result<ResourceLookup<'_>, ApiError> {
+    if let Some(ref resource_id) = args.resource_id {
+        check_safe_segment("resource_id", resource_id)?;
+        return Ok(ResourceLookup::ById(resource_id));
+    }
+    if let (Some(ref shelf_slug), Some(ref slug)) = (&args.shelf_slug, &args.slug) {
+        check_safe_segment("shelf_slug", shelf_slug)?;
+        check_safe_segment("slug", slug)?;
+        return Ok(ResourceLookup::ByShelfSlug(shelf_slug, slug));
+    }
+    if args.shelf_slug.is_none() {
+        if let Some(ref combined) = args.slug {
+            if let Some((shelf, slug)) = combined.split_once('/') {
+                check_safe_segment("shelf_slug", shelf)?;
+                check_safe_segment("slug", slug)?;
+                return Ok(ResourceLookup::ByShelfSlug(shelf, slug));
+            }
+        }
+    }
+    if let Some(ref raw_uri) = args.uri {
+        let trimmed = raw_uri.strip_prefix("streamline://").unwrap_or(raw_uri);
+        if let Some((shelf, slug)) = trimmed.split_once('/') {
+            check_safe_segment("shelf_slug", shelf)?;
+            check_safe_segment("slug", slug)?;
+            return Ok(ResourceLookup::ByShelfSlug(shelf, slug));
+        }
+    }
+    Err(ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "UNPROCESSABLE",
+        "provide resource_id, both shelf_slug and slug, or combined shelf_slug/slug in slug or uri",
+    ))
 }
 
 #[derive(Deserialize)]

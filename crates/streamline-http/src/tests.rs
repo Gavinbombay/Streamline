@@ -2832,3 +2832,307 @@ async fn ecosystem_brief_busy_is_shared_across_transports_and_releases_for_retry
     assert_eq!(status, StatusCode::OK);
     assert_eq!(envelope["data"], json!({"fixture":true}));
 }
+
+#[tokio::test]
+async fn read_resource_accepts_combined_shelf_slug_in_slug_and_uri() {
+    let state = make_test_state(StreamlineConfig::default());
+    let owner_cred = "cred-http-combined-read-01";
+    let owner_grant = seed_grant(
+        &state.store,
+        "owner-combined",
+        PrincipalRole::Owner,
+        owner_cred,
+        vec!["*".to_string()],
+    );
+    let rules_sha = state.store.current_rules_sha256().expect("rules sha");
+    state
+        .store
+        .ack_rules(&owner_grant, &rules_sha)
+        .expect("ack rules");
+
+    let saved = state
+        .store
+        .save_resource(
+            &owner_grant,
+            streamline_store::SaveResourceRequest {
+                shelf_slug: "projects".to_string(),
+                slug: "chart-pack-schema".to_string(),
+                project_id: Some("chart-pack".to_string()),
+                trio_role: None,
+                title: "Chart Pack Schema".to_string(),
+                body_md: "# Chart Pack Schema\n\nCombined lookup test body.".to_string(),
+                summary: "seed schema".to_string(),
+                lifecycle_tier: Some(streamline_core::LifecycleTier::Active),
+                triage_state: None,
+                expected_rev: None,
+            },
+        )
+        .expect("save chart-pack-schema");
+
+    // Scoped reader with only project:demo access (cannot read project:chart-pack or runbooks).
+    let demo_cred = "cred-http-combined-demo-01";
+    seed_grant(
+        &state.store,
+        "demo-combined",
+        PrincipalRole::Agent,
+        demo_cred,
+        vec!["project:demo".to_string()],
+    );
+
+    let app = build_router(state.clone());
+
+    // 1. Combined shelf/slug in `slug` over MCP.
+    let by_combined_slug = mcp_call(
+        &app,
+        Some(owner_cred),
+        1,
+        "read_resource",
+        json!({ "slug": "projects/chart-pack-schema" }),
+    )
+    .await;
+    let (is_err, body) = parse_mcp_tool_text(&by_combined_slug);
+    assert!(!is_err, "combined slug failed: {body}");
+    assert_eq!(body["data"]["resource"]["id"], saved.resource.id);
+    assert_eq!(body["data"]["resource"]["shelf_slug"], "projects");
+    assert_eq!(body["data"]["resource"]["slug"], "chart-pack-schema");
+
+    // 2. Combined shelf/slug in `uri` over MCP and REST (plain and streamline:// prefix).
+    for uri_val in [
+        "projects/chart-pack-schema",
+        "streamline://projects/chart-pack-schema",
+    ] {
+        let mcp_res = mcp_call(
+            &app,
+            Some(owner_cred),
+            2,
+            "read_resource",
+            json!({ "uri": uri_val }),
+        )
+        .await;
+        let (err, data) = parse_mcp_tool_text(&mcp_res);
+        assert!(!err, "uri {uri_val} failed: {data}");
+        assert_eq!(data["data"]["resource"]["id"], saved.resource.id);
+
+        let (status, rest_data) = rest_call(
+            &app,
+            Some(owner_cred),
+            "read_resource",
+            json!({ "uri": uri_val }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rest_data["data"]["resource"]["id"], saved.resource.id);
+    }
+
+    // 3. Backward compatibility: explicit shelf_slug + slug and resource_id still work.
+    let (s1, d1) = rest_call(
+        &app,
+        Some(owner_cred),
+        "read_resource",
+        json!({ "shelf_slug": "projects", "slug": "chart-pack-schema" }),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(d1["data"]["resource"]["id"], saved.resource.id);
+
+    let (s2, d2) = rest_call(
+        &app,
+        Some(owner_cred),
+        "read_resource",
+        json!({ "resource_id": saved.resource.id }),
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(d2["data"]["resource"]["slug"], "chart-pack-schema");
+
+    // 4. Invalid / traversal / malformed inputs rejected with 422 UNPROCESSABLE.
+    for bad_args in [
+        json!({ "slug": "only-slug-no-shelf" }),
+        json!({ "uri": "only-slug-no-shelf" }),
+        json!({ "slug": "projects/a/b" }),
+        json!({ "uri": "projects/a/b" }),
+        json!({ "slug": "../etc/passwd" }),
+        json!({ "uri": "../etc/passwd" }),
+        json!({ "slug": "/chart-pack-schema" }),
+        json!({ "slug": "projects/" }),
+        json!({ "shelf_slug": "projects", "slug": "projects/chart-pack-schema" }),
+        json!({}),
+    ] {
+        let (st, err_body) = rest_call(&app, Some(owner_cred), "read_resource", bad_args).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "expected 422: {err_body}");
+    }
+
+    // 5. Access control preserved on combined lookup (ungranted project -> 404, ungranted shelf -> 403).
+    let (ungranted_proj_status, _) = rest_call(
+        &app,
+        Some(demo_cred),
+        "read_resource",
+        json!({ "slug": "projects/chart-pack-schema" }),
+    )
+    .await;
+    assert_eq!(ungranted_proj_status, StatusCode::NOT_FOUND);
+
+    let (ungranted_shelf_status, _) = rest_call(
+        &app,
+        Some(demo_cred),
+        "read_resource",
+        json!({ "uri": "runbooks/any-doc" }),
+    )
+    .await;
+    assert_eq!(ungranted_shelf_status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn list_requirements_is_read_only_and_returns_ordered_project_rows() {
+    let state = make_test_state(StreamlineConfig::default());
+    let owner_cred = "cred-http-list-req-owner";
+    let owner_grant = seed_grant(
+        &state.store,
+        "owner-list-req",
+        PrincipalRole::Owner,
+        owner_cred,
+        vec!["*".to_string()],
+    );
+    let rules_sha = state.store.current_rules_sha256().expect("rules sha");
+    state
+        .store
+        .ack_rules(&owner_grant, &rules_sha)
+        .expect("ack rules");
+
+    let app = build_router(state.clone());
+
+    let (create_status, create_body) = rest_call(
+        &app,
+        Some(owner_cred),
+        "create_trio_project",
+        json!({
+            "project_id": "req-list-demo",
+            "title": "Requirement Listing Demo",
+            "assessment": {
+                "d1_scope": 2,
+                "d2_interfaces": 1,
+                "d3_uncertainty": 1,
+                "d4_ui": 0,
+                "d5_novelty": 1,
+                "r1_exposure": 1,
+                "r2_irreversibility": 1,
+                "r3_blast_radius": 1,
+                "r4_evidence": 1,
+                "r5_custody": 1,
+                "work_kind": "software"
+            },
+            "initial_requirements": [
+                {
+                    "req_id": "REQ-02",
+                    "source_id": "OWN-1",
+                    "statement": "Second requirement in sorted order"
+                },
+                {
+                    "req_id": "REQ-01",
+                    "source_id": "OWN-1",
+                    "statement": "First requirement in sorted order"
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(create_status, StatusCode::OK, "create failed: {create_body}");
+
+    // Advance REQ-01 to I with evidence.
+    let (stage_status, stage_body) = rest_call(
+        &app,
+        Some(owner_cred),
+        "update_requirement_stage",
+        json!({
+            "project_id": "req-list-demo",
+            "req_id": "REQ-01",
+            "target_stage": "I",
+            "evidence_ref": "commit:abc1234"
+        }),
+    )
+    .await;
+    assert_eq!(stage_status, StatusCode::OK, "stage update failed: {stage_body}");
+
+    // Read-only agent grant with NO ack_rules and can_write=false.
+    state
+        .store
+        .upsert_principal("req-ro-reader", "req-ro-reader", PrincipalRole::Agent)
+        .unwrap();
+    let ro_cred = "cred-http-list-req-ro";
+    state
+        .store
+        .create_grant(CreateGrantRequest {
+            grant_id: Some("grant-req-ro".into()),
+            principal_id: "req-ro-reader".into(),
+            raw_credential: ro_cred.into(),
+            granted_tags: vec!["project:req-list-demo".into()],
+            can_write: false,
+            can_dispatch: false,
+            expires_at: None,
+            model_family: None,
+        })
+        .unwrap();
+
+    // Unrelated scoped grant cannot read req-list-demo.
+    let other_cred = "cred-http-list-req-other";
+    seed_grant(
+        &state.store,
+        "req-other-reader",
+        PrincipalRole::Agent,
+        other_cred,
+        vec!["project:other-proj".into()],
+    );
+
+    // 1. Read-only grant succeeds via MCP without ack_rules.
+    let mcp_resp = mcp_call(
+        &app,
+        Some(ro_cred),
+        10,
+        "list_requirements",
+        json!({ "project_id": "req-list-demo" }),
+    )
+    .await;
+    let (is_err, envelope) = parse_mcp_tool_text(&mcp_resp);
+    assert!(!is_err, "list_requirements MCP failed: {envelope}");
+    let rows = envelope["data"].as_array().expect("requirements array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["req_id"], "REQ-01");
+    assert_eq!(rows[0]["source_id"], "OWN-1");
+    assert_eq!(rows[0]["statement"], "First requirement in sorted order");
+    assert_eq!(rows[0]["stage"], "I");
+    assert_eq!(rows[0]["evidence_ref"], "commit:abc1234");
+    assert!(rows[0]["updated_at"].as_str().is_some());
+    assert_eq!(rows[1]["req_id"], "REQ-02");
+    assert_eq!(rows[1]["stage"], "D");
+
+    // 2. REST call returns identical ordered rows.
+    let (rest_status, rest_body) = rest_call(
+        &app,
+        Some(ro_cred),
+        "list_requirements",
+        json!({ "project_id": "req-list-demo" }),
+    )
+    .await;
+    assert_eq!(rest_status, StatusCode::OK);
+    assert_eq!(rest_body["data"].as_array().unwrap().len(), 2);
+
+    // 3. Nonexistent project returns 404.
+    let (missing_status, _) = rest_call(
+        &app,
+        Some(owner_cred),
+        "list_requirements",
+        json!({ "project_id": "no-such-project" }),
+    )
+    .await;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+
+    // 4. Unauthorized scoped grant rejected with 403.
+    let (forbidden_status, _) = rest_call(
+        &app,
+        Some(other_cred),
+        "list_requirements",
+        json!({ "project_id": "req-list-demo" }),
+    )
+    .await;
+    assert_eq!(forbidden_status, StatusCode::FORBIDDEN);
+}

@@ -407,6 +407,46 @@ impl StreamlineStore {
         load_project_bundle_tx(&conn, project_id)
     }
 
+    /// Lists all requirement rows (`ORDER BY req_id ASC`) for a Trio+ project.
+    /// Read-only: requires an active grant with project access, no write permission or rule ack.
+    pub fn list_requirements(
+        &self,
+        grant_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<RequirementRow>, StoreError> {
+        let conn = self.lock_conn()?;
+        let grant = load_active_grant_tx(&conn, grant_id)?;
+        check_shelf_access_tx(&conn, &grant, "projects", Some(project_id))?;
+        let _project = load_project_tx(&conn, project_id)?;
+        let mut budget = Budget::new("list_requirements", MAX_RESULT_BYTES);
+        let mut requirements = Vec::new();
+        let mut stmt = conn.prepare(
+            "SELECT project_id, req_id, source_id, statement, stage, evidence_ref,
+                    builder_principal, builder_family, acceptor_principal, acceptor_family, updated_at
+             FROM requirement_rows WHERE project_id = ?1 ORDER BY req_id ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], |row| {
+            let stage_str: String = row.get(4)?;
+            Ok(RequirementRow {
+                project_id: row.get(0)?,
+                req_id: row.get(1)?,
+                source_id: row.get(2)?,
+                statement: row.get(3)?,
+                stage: stage_str.parse::<ReqStage>().unwrap_or(ReqStage::Unknown),
+                evidence_ref: row.get(5)?,
+                builder_principal: row.get(6)?,
+                builder_family: row.get(7)?,
+                acceptor_principal: row.get(8)?,
+                acceptor_family: row.get(9)?,
+                updated_at: row.get(10)?,
+            })
+        })?;
+        for item in rows {
+            budget.push(&mut requirements, item?)?;
+        }
+        Ok(requirements)
+    }
+
     /// Inserts or updates an `OWN` decision before Plan Lock.
     /// Rejects mutations with `StoreError::OwnLocked` (`409` semantics) once locked.
     pub fn upsert_own_decision(
