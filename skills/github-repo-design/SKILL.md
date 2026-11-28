@@ -77,7 +77,7 @@ Follow this exact order so every repo feels part of one cohesive family:
 1. **Curated public mirror**: If the working repo contains internal run logs, private plugins, or archived `kit/` trees, maintain a clean public mirror (`<repo>-public`) and sync only audited source files. **Never overwrite a curated public `README.md` with an internal dev `README.md`.**
 2. **Hygiene scan (`gen85`)**: Run `crew-scan.py` over the entire public tree and require `0` raw hits, `0` unruled hits, and `0` namegrep hits before committing.
 3. **High-effort Security Audit**: Run the Cloudflare Security Audit Skill via `Codex Luna` (`gpt-6-luna`, `-c model_reasoning_effort="high"`, `NO STOPS`) and loop `Sol Fix -> Luna Re-Audit` until `CLEAN_PASS` (`0` confirmed, `0` open `needs_validation`, both Node validators exit `0`).
-4. **Commit authorship**: Author all public commits as `[owner] <owner@example.com>`.
+4. **Commit authorship**: Author all public commits as `Gavinbombay <221905318+Gavinbombay@users.noreply.github.com>`. NEVER use placeholder emails (`owner@example.com`, `builder@example.com`, `you@example.com`, or any `example.com` address), because third parties can verify reserved placeholder emails on GitHub to hijack contributor attribution.
 5. **Owner approval**: Never push publicly to GitHub without explicit owner approval.
 6. **GitHub repository metadata**: Set the repo About description and topics via `gh repo edit <owner>/<repo> --description "..." --add-topic ...` so pinned profile cards match sibling repos.
 
