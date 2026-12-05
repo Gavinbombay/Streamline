@@ -12,7 +12,10 @@ Streamline provides security fixes for the latest release on `main`.
 
 Please do not open a public GitHub issue for suspected security vulnerabilities.
 
-Report vulnerabilities privately to the repository maintainer via GitHub Security Advisories or `security@thaladex.app` with:
+Report vulnerabilities privately via GitHub Private Vulnerability Reporting:
+https://github.com/Gavinbombay/Streamline/security/advisories/new
+
+Include:
 - Vulnerability class (for example, auth bypass, path traversal, redaction bypass, or DoS).
 - Affected crate, HTTP route, or MCP tool.
 - Minimal sanitized reproduction steps (never attach live grant credentials or private vault content).
