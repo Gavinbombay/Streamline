@@ -1,0 +1,33 @@
+name: Benchmark Receipt
+description: Share reproducible Streamline latency, throughput, or conveyor sizing receipts
+title: "[bench]: "
+labels: ["benchmarks"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Streamline Version / Commit SHA
+      placeholder: "v0.1.1"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware and OS
+      placeholder: "Linux x86_64, NVMe SSD, Rust 1.98.1"
+    validations:
+      required: true
+  - type: textarea
+    id: workload
+    attributes:
+      label: Workload Description
+      description: Number of shelves, resources, concurrent MCP clients, or conveyor runs.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Measured Output (Latency, SQLite Size, RSS)
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a defect in Streamline MCP tools, Trio+ workflow gates, or workspace UI
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear description of what happened and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Streamline Version / Commit SHA
+      placeholder: "v0.1.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and Transport
+      placeholder: "Ubuntu 24.04 x86_64, Streamable HTTP (/mcp) or mcp-stdio"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal sanitized config and tool call payload. Never include grant credentials or private vault data.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Response or Logs
+      render: text
