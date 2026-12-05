@@ -1,6 +1,6 @@
 ---
 name: github-repo-design
-description: Definitive v2 standard for preparing, polishing, auditing, and releasing public open-source GitHub repositories. Covers repo layout, README and HOW-IT-WORKS blueprints, offline-safe GitHub Actions CI templates, SemVer releases, mandatory security audit and pre-push hygiene gates, and a 10-point 60-second scoring rubric.
+description: Use when preparing, polishing, auditing, or releasing public open-source GitHub repositories for consistent layout, README and HOW-IT-WORKS docs, offline CI, SemVer releases, and pre-push security/hygiene gates.
 ---
 
 # GitHub Repo Design Skill (v2)
@@ -211,22 +211,7 @@ jobs:
         run: python3 -m py_compile $(git ls-files '*.py')
       - name: Run offline unit tests
         run: python3 -m unittest discover -s tests -v
-      - name: Verify zero em/en dashes
-        run: |
-          python3 -c 'import subprocess, sys
-          exts = (".py", ".md", ".yml", ".yaml", ".toml", ".sh", ".json")
-          bad = []
-          for p in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
-              if not p.endswith(exts):
-                  continue
-              t = open(p, encoding="utf-8", errors="replace").read()
-              for ch, name in (("\u2014", "em dash"), ("\u2013", "en dash")):
-                  if ch in t:
-                      bad.append(f"{p}: {t.count(ch)} {name}")
-          if bad:
-              sys.stderr.write("\n".join(bad) + "\n")
-              sys.exit(1)
-          print("OK: zero em/en dashes.")'
+      # Also include the Style Hygiene job from Template A above.
 ```
 
 ### C. Static / Web + Python Server CI Template (diffuser-control-room pattern)
@@ -262,10 +247,9 @@ No public commit or push may bypass these gates:
 2. **Pre-Push Hygiene Scan (on a clean `git archive` snapshot)**:
    - Never run secret/PII scanners directly against a working tree containing multi-GB build directories (`target/`, `node_modules/`). Always export a clean `git archive HEAD` snapshot first:
      ```sh
-     rm -rf /tmp/<label>-scan && mkdir -p /tmp/<label>-scan
-     git archive HEAD | tar -x -C /tmp/<label>-scan
-     # Run your secret, PII, and path hygiene scanner against /tmp/<label>-scan
-     rm -rf /tmp/<label>-scan
+     scan_dir=$(mktemp -d)
+     git archive HEAD | tar -x -C "$scan_dir"
+     # Run your secret, PII, and path hygiene scanner against "$scan_dir"
      ```
    - Require `0` secret, credential, PII, or private-path hits before committing.
 3. **Public vs. Personal Edition Rule**:
