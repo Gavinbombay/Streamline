@@ -10,9 +10,37 @@
 
 ![Three luminous streams converging into the Streamline trefoil orb](docs/assets/streamline-hero.jpg)
 
-**A Rust governance catalog, personal context store, Model Context Protocol referee, and hands-off Trio+ workflow server.**
+**A single-binary Rust governance catalog, personal context store, Model Context Protocol referee, and hands-off Trio+ workflow server (`v0.1.1`): 45 gated tools, zero external DB services, loopback-by-default with mechanical `412 RULES_ACK_REQUIRED` and `422 REDACTION_BLOCKED` enforcement.**
 
 Streamline stores durable rules, project plans, Source Passports, and reusable lessons in an embedded SQLite database with optional two-way sync to an Obsidian-compatible markdown vault, exposing one gated surface to humans and AI coding agents alike.
+
+### 3-Command Quickstart
+
+```sh
+# Install via Homebrew, cargo-binstall, or the release shell installer
+brew install gavinbombay/tap/streamline
+# or: cargo binstall streamline
+# or: curl -fsSL https://github.com/Gavinbombay/Streamline/releases/latest/download/streamline-installer.sh | sh
+
+# Start the loopback HTTP/MCP server and Workspace UI on http://127.0.0.1:5880
+streamline serve
+```
+
+### Copy-Paste MCP Config (Claude Desktop / Cursor / OpenCode / Cline)
+
+```json
+{
+  "mcpServers": {
+    "streamline": {
+      "command": "streamline",
+      "args": ["--config", "/path/to/streamline.toml", "mcp-stdio"],
+      "env": {
+        "STREAMLINE_CREDENTIAL": "replace-with-your-grant-credential"
+      }
+    }
+  }
+}
+```
 
 [For AI agents](#for-ai-agents) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Deploying behind a proxy](#deploying-behind-a-proxy) · [Security notes](docs/SECURITY.md)
 
